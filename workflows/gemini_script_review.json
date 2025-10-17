@@ -1,0 +1,267 @@
+{
+  "name": "Revisão de Roteiro com Gemini",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [200, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gemini-script-review",
+        "responseMode": "lastNode",
+        "options": {
+          "responseContentType": "application/json",
+          "responseCode": 200,
+          "binaryData": false
+        }
+      },
+      "webhookId": "gemini-script-review"
+    },
+    {
+      "id": "2",
+      "name": "Validar Entrada",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [480, 300],
+      "parameters": {
+        "functionCode": "const payload = $json.body ?? $json;\nconst script = (payload.script ?? '').trim();\nif (!script) {\n  return [{\n    isError: true,\n    error: 'Forneça o texto do roteiro no campo \"script\".',\n    statusCode: 400\n  }];\n}\nconst channel = (payload.channel ?? '').trim();\nconst reviewerInstructions = (payload.instructions ?? '').trim();\nconst model = (payload.model ?? 'gemini-1.5-flash-latest').trim();\nreturn [{\n  script,\n  channel,\n  reviewerInstructions,\n  model,\n  isError: false\n}];"
+      }
+    },
+    {
+      "id": "3",
+      "name": "Checar Erro",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [700, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.isError}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4",
+      "name": "Resposta de Erro",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [920, 140],
+      "parameters": {
+        "responseMode": "lastNode",
+        "options": {
+          "responseCode": "={{$json.statusCode || 400}}",
+          "responseContentType": "application/json"
+        },
+        "responseBody": "={{ { success: false, error: $json.error } }}"
+      }
+    },
+    {
+      "id": "5",
+      "name": "Montar Prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [920, 450],
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            {
+              "name": "model",
+              "value": "={{$json.model}}"
+            },
+            {
+              "name": "channel",
+              "value": "={{$json.channel}}"
+            },
+            {
+              "name": "prompt",
+              "value": "={{`Você é um revisor especializado em roteiros audiovisuais. Analise o roteiro abaixo, organize sua resposta em *Qualidade narrativa*, *Clareza e coerência*, *Sugestões* e *Riscos potenciais*. Seja objetivo e mantenha no máximo 300 palavras.\n\nRoteiro:\n${$json.script}`}}"
+            },
+            {
+              "name": "reviewerInstructions",
+              "value": "={{$json.reviewerInstructions}}"
+            },
+            {
+              "name": "script",
+              "value": "={{$json.script}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6",
+      "name": "Chamar Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1180, 450],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{$json.model}}:generateContent",
+        "jsonParameters": true,
+        "options": {
+          "response": "json",
+          "responsePropertyName": "gemini"
+        },
+        "sendHeaders": true,
+        "headerParameters": [
+          {
+            "name": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "sendQuery": true,
+        "queryParameters": [
+          {
+            "name": "key",
+            "value": "={{$env.GEMINI_API_KEY}}"
+          }
+        ],
+        "bodyParametersJson": "={{ { contents: [ { role: 'user', parts: [ { text: $json.reviewerInstructions ? `${$json.reviewerInstructions}\n\n${$json.prompt}` : $json.prompt } ] } ] } }}"
+      }
+    },
+    {
+      "id": "7",
+      "name": "Formatar Resposta",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1440, 450],
+      "parameters": {
+        "functionCode": "const candidates = $json.gemini?.candidates ?? [];\nlet reviewText = 'Não foi possível gerar uma revisão para o roteiro.';\nif (candidates.length > 0) {\n  const parts = candidates[0].content?.parts ?? [];\n  const combined = parts.map(part => part.text || '').join('\n').trim();\n  if (combined) {\n    reviewText = combined;\n  }\n}\nconst slackMessage = `*Revisão automatizada do roteiro*\n\n${reviewText}`;\nreturn [{\n  script: $json.script,\n  channel: $json.channel,\n  review: reviewText,\n  slackMessage\n}];"
+      }
+    },
+    {
+      "id": "8",
+      "name": "Notificar Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [1680, 320],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "={{$json.channel || $env.SLACK_DEFAULT_CHANNEL}}",
+        "text": "={{$json.slackMessage}}"
+      }
+    },
+    {
+      "id": "9",
+      "name": "Resposta de Sucesso",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1680, 580],
+      "parameters": {
+        "responseMode": "lastNode",
+        "options": {
+          "responseCode": 200,
+          "responseContentType": "application/json"
+        },
+        "responseBody": "={{ { success: true, review: $json.review } }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Validar Entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar Entrada": {
+      "main": [
+        [
+          {
+            "node": "Checar Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checar Erro": {
+      "main": [
+        [
+          {
+            "node": "Resposta de Erro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar Prompt": {
+      "main": [
+        [
+          {
+            "node": "Chamar Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chamar Gemini": {
+      "main": [
+        [
+          {
+            "node": "Formatar Resposta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatar Resposta": {
+      "main": [
+        [
+          {
+            "node": "Notificar Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resposta de Sucesso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notificar Slack": {
+      "main": [
+        [
+          {
+            "node": "Resposta de Sucesso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "gemini-script-review-v1"
+}
